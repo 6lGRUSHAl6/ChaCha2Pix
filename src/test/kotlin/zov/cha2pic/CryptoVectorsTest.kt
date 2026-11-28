@@ -1,18 +1,15 @@
 package zov.cha2pic
 
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
 
 class CryptoVectorsTest {
     private val rfcKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".hexToBytes()
     private val draftKey = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f".hexToBytes()
-
-    @Test
-    fun chacha20BlockRfc8439() {
-        val nonce = "000000090000004a00000000".hexToBytes()
-        val expected = "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e".hexToBytes()
-        assertContentEquals(expected, chacha20BlockBytes(rfcKey, nonce, 1))
-    }
 
     @Test
     fun hChaCha20DraftVector() {
@@ -60,14 +57,6 @@ class CryptoVectorsTest {
     }
 
     @Test
-    fun poly1305Rfc8439() {
-        val key = "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b".hexToBytes()
-        val message = "43727970746f6772617068696320466f72756d2052657365617263682047726f7570".hexToBytes()
-        val expected = "a8061dc1305136c6c22b8baf0c0127a9".hexToBytes()
-        assertContentEquals(expected, Poly1305.macMessage(key, message))
-    }
-
-    @Test
     fun aeadXChaCha20Poly1305DraftVector() {
         val nonce = "404142434445464748494a4b4c4d4e4f5051525354555657".hexToBytes()
         val aad = "50515253c0c1c2c3c4c5c6c7".hexToBytes()
@@ -96,6 +85,73 @@ class CryptoVectorsTest {
             plaintext,
             XChaCha20Poly1305.open(draftKey, nonce, sealed.ciphertext, sealed.tag, aad)
         )
+    }
+
+    /** Проверка самого JDK-бэкенда на векторе RFC 8439, раздел 2.8.2. */
+    @Test
+    fun jdkChaCha20Poly1305Rfc8439() {
+        val nonce = "070000004041424344454647".hexToBytes()
+        val aad = "50515253c0c1c2c3c4c5c6c7".hexToBytes()
+        val plaintext =
+            "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+                .toByteArray(Charsets.US_ASCII)
+        val expectedTag = "1ae10b594f09e26a7e902ecbd0600691".hexToBytes()
+
+        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(draftKey, "ChaCha20"), IvParameterSpec(nonce))
+        cipher.updateAAD(aad)
+        val out = cipher.doFinal(plaintext)
+        assertContentEquals(expectedTag, out.copyOfRange(out.size - 16, out.size))
+    }
+
+    @Test
+    fun roundTripVariousSizes() {
+        val nonce = ByteArray(24) { it.toByte() }
+        val aad = byteArrayOf(1, 2, 3)
+        for (size in listOf(0, 1, 15, 16, 17, 63, 64, 65, 1000, 65537)) {
+            val plain = ByteArray(size) { (it * 31 + 7).toByte() }
+            val sealed = XChaCha20Poly1305.seal(draftKey, nonce, plain, aad)
+            assertContentEquals(
+                plain,
+                XChaCha20Poly1305.open(draftKey, nonce, sealed.ciphertext, sealed.tag, aad)
+            )
+        }
+    }
+
+    @Test
+    fun tamperingIsDetected() {
+        val nonce = ByteArray(24) { (it + 1).toByte() }
+        val aad = byteArrayOf(9, 8, 7)
+        val sealed = XChaCha20Poly1305.seal(draftKey, nonce, ByteArray(100) { it.toByte() }, aad)
+
+        fun flip(a: ByteArray, i: Int) = a.copyOf().also { it[i] = (it[i].toInt() xor 1).toByte() }
+
+        assertFailsWith<IllegalArgumentException> {
+            XChaCha20Poly1305.open(draftKey, nonce, flip(sealed.ciphertext, 50), sealed.tag, aad)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            XChaCha20Poly1305.open(draftKey, nonce, sealed.ciphertext, flip(sealed.tag, 0), aad)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            XChaCha20Poly1305.open(draftKey, nonce, sealed.ciphertext, sealed.tag, flip(aad, 1))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            XChaCha20Poly1305.open(draftKey, flip(nonce, 20), sealed.ciphertext, sealed.tag, aad)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            XChaCha20Poly1305.open(flip(draftKey, 0), nonce, sealed.ciphertext, sealed.tag, aad)
+        }
+    }
+
+    @Test
+    fun sameKeyAndNonceCanBeReusedAcrossCalls() {
+        // Каждый вызов создаёт новый Cipher, поэтому защита JDK от повторного
+        // использования пары (ключ, nonce) внутри одного объекта не мешает.
+        val nonce = ByteArray(24) { 5 }
+        val a = XChaCha20Poly1305.seal(draftKey, nonce, ByteArray(10))
+        val b = XChaCha20Poly1305.seal(draftKey, nonce, ByteArray(10))
+        assertContentEquals(a.ciphertext, b.ciphertext)
+        assertContentEquals(a.tag, b.tag)
     }
 
     private fun hex(block: String): ByteArray = block.trimIndent().replace("\n", "").hexToBytes()

@@ -1,5 +1,15 @@
 package zov.cha2pic
 
+import java.util.Arrays
+import javax.crypto.Cipher
+import javax.crypto.spec.ChaCha20ParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * потоковый шифр XChaCha20 (24-байтный nonce) поверх `Cipher("ChaCha20")` из JDK.
+ *
+ * без аутентификации: для защиты данных используйте [XChaCha20Poly1305].
+ */
 class XChaCha20(key: ByteArray) {
     private val key = key.copyOf()
 
@@ -8,14 +18,31 @@ class XChaCha20(key: ByteArray) {
     }
 
     fun encrypt(nonce: ByteArray, plaintext: ByteArray, counter: Int = 0): ByteArray =
-        xchachaCrypt(key, nonce, plaintext, counter)
+        crypt(nonce, plaintext, counter)
 
     fun decrypt(nonce: ByteArray, ciphertext: ByteArray, counter: Int = 0): ByteArray =
-        xchachaCrypt(key, nonce, ciphertext, counter)
+        crypt(nonce, ciphertext, counter)
 
     fun keystream(nonce: ByteArray, length: Int, counter: Int = 0): ByteArray {
         require(length >= 0) { "длина не может быть отрицательной" }
-        return xchachaCrypt(key, nonce, ByteArray(length), counter)
+        return crypt(nonce, ByteArray(length), counter)
+    }
+
+    fun destroy() = Arrays.fill(key, 0.toByte())
+
+    private fun crypt(nonce24: ByteArray, input: ByteArray, counter: Int): ByteArray {
+        val (subkey, nonce12) = subkeyAndNonce(key, nonce24)
+        try {
+            val cipher = Cipher.getInstance("ChaCha20")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(subkey, "ChaCha20"),
+                ChaCha20ParameterSpec(nonce12, counter),
+            )
+            return cipher.doFinal(input)
+        } finally {
+            Arrays.fill(subkey, 0.toByte())
+        }
     }
 
     companion object {
@@ -28,49 +55,4 @@ class XChaCha20(key: ByteArray) {
             return subkey to nonce12
         }
     }
-}
-
-internal fun xchachaCrypt(
-    key: ByteArray,
-    nonce24: ByteArray,
-    input: ByteArray,
-    counter: Int,
-): ByteArray {
-    val (subkey, nonce12) = XChaCha20.subkeyAndNonce(key, nonce24)
-    return chacha20Crypt(subkey, nonce12, counter, input)
-}
-
-internal fun chacha20Crypt(
-    key: ByteArray,
-    nonce12: ByteArray,
-    counter: Int,
-    input: ByteArray,
-): ByteArray {
-    val cipher = ChaCha20(key)
-    val out = ByteArray(input.size)
-    val block = IntArray(16)
-    var offset = 0
-    var blockCounter = counter
-    while (offset < input.size) {
-        cipher.block(blockCounter, nonce12, block)
-        val count = minOf(64, input.size - offset)
-        var i = 0
-        while (i < count) {
-            val word = block[i ushr 2]
-            val keyByte = (word ushr ((i and 3) shl 3)).toByte()
-            out[offset + i] = (input[offset + i].toInt() xor keyByte.toInt()).toByte()
-            i++
-        }
-        offset += count
-        blockCounter++
-    }
-    return out
-}
-
-internal fun chacha20BlockBytes(key: ByteArray, nonce12: ByteArray, counter: Int): ByteArray {
-    val block = IntArray(16)
-    ChaCha20(key).block(counter, nonce12, block)
-    val out = ByteArray(64)
-    for (i in 0 until 16) out.store32Le(i * 4, block[i])
-    return out
 }
