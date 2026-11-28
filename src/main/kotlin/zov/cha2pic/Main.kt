@@ -13,6 +13,8 @@ fun main(args: Array<String>) {
         "key" -> println(ByteArray(32).also { SecureRandom().nextBytes(it) }.toHex())
         "enc", "encrypt" -> runCipher(args, encrypt = true)
         "dec", "decrypt" -> runCipher(args, encrypt = false)
+        "enc-dir", "encrypt-dir" -> runBatch(args, encrypt = true)
+        "dec-dir", "decrypt-dir" -> runBatch(args, encrypt = false)
         else -> {
             printUsage()
             exitProcess(2)
@@ -38,6 +40,42 @@ private fun runCipher(args: Array<String>, encrypt: Boolean) {
     val elapsedMs = (System.nanoTime() - started) / 1_000_000
     val action = if (encrypt) "зашифровано" else "расшифровано"
     println("$action: ${target.name} ($elapsedMs мс)")
+}
+
+private fun runBatch(args: Array<String>, encrypt: Boolean) {
+    if (args.size < 4) {
+        printUsage()
+        exitProcess(2)
+    }
+    val inputDir = File(args[1])
+    val outputDir = File(args[2])
+    try {
+        val spec = resolveKeySpec(args)
+        val threads = threadsArgument(args)
+        val result = if (encrypt) {
+            Batch.encrypt(inputDir, outputDir, spec, threads)
+        } else {
+            Batch.decrypt(inputDir, outputDir, spec, threads)
+        }
+        val action = if (encrypt) "зашифровано" else "расшифровано"
+        println("$action: ${result.succeeded}/${result.total} за ${result.elapsedMs} мс")
+        if (result.failures.isNotEmpty()) {
+            result.failures.forEach { (file, error) -> System.err.println("ошибка: ${file.name}: $error") }
+            exitProcess(1)
+        }
+    } catch (e: Exception) {
+        System.err.println("ошибка: ${e.message}")
+        exitProcess(1)
+    }
+}
+
+private fun threadsArgument(args: Array<String>): Int {
+    val index = args.indexOf("--threads")
+    if (index < 0) return Batch.defaultThreads()
+    require(index + 1 < args.size) { "не указано число потоков после --threads" }
+    val value = args[index + 1].toIntOrNull()
+    require(value != null && value > 0) { "некорректное число потоков: ${args[index + 1]}" }
+    return value
 }
 
 private fun resolveKeySpec(args: Array<String>): KeySpec {
@@ -72,9 +110,12 @@ private fun printUsage() {
           enc <фото> <шум.png> --pass <пароль>
           dec <шум.png> <фото.png> --key <hex>
           dec <шум.png> <фото.png> --pass <пароль>
+          enc-dir <папка> <папка> --key <hex> [--threads N]
+          dec-dir <папка> <папка> --pass <пароль> [--threads N]
 
         Выходной файл всегда PNG. Для точного восстановления нужен тот же ключ
         или пароль; шум проверяется тегом Poly1305.
+        enc-dir/dec-dir обрабатывают все изображения папки параллельно.
         """.trimIndent()
     )
 }

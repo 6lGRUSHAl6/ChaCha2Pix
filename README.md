@@ -4,8 +4,7 @@
 
 Вместо «спрятанного» сообщения создаётся обычный PNG-файл, визуально похожий на телевизионный шум. В нём по 3 байта данных на пиксель (R, G, B; альфа всегда `255`). Восстановление возможно только при том же ключе или пароле.
 
-> В репозитории есть примеры: `батя.jpg` → `noise.png` → `denoise.png`.
-> Шум выше исходника: 640×640 пикселей превращаются в 640×854, потому что один пиксель источника даёт 4 байта ARGB, а один пиксель шума хранит 3 байта.
+> Шум закономерно больше исходника: 640×640 пикселей превращаются в 640×854, потому что один пиксель источника даёт 4 байта ARGB, а один пиксель шума хранит 3 байта.
 
 ---
 
@@ -16,6 +15,7 @@
 - [Сборка](#сборка)
 - [Быстрый старт](#быстрый-старт)
 - [CLI: все команды](#cli-все-команды)
+- [Пакетная обработка папки](#пакетная-обработка-папки)
 - [Как это работает](#как-это-работает)
   - [Конвейер шифрования](#конвейер-шифрования)
   - [Формат контейнера](#формат-контейнера)
@@ -27,6 +27,7 @@
 - [Тесты](#тесты)
 - [Структура проекта](#структура-проекта)
 - [Использование как библиотеки](#использование-как-библиотеки)
+- [Использование из Python](#использование-из-python)
 - [Лицензия](#лицензия)
 
 ---
@@ -39,6 +40,8 @@
 - Аутентифицировать заголовок и шифротекст тегом Poly1305: неверный ключ или изменение данных приводят к ошибке.
 - Генерировать случайный 192-битный nonce при каждом шифровании.
 - Не хранить секрет внутри файла: в заголовке есть только nonce, соль, размеры и служебные флаги.
+- Обрабатывать папку целиком параллельно (`enc-dir` / `dec-dir`, API `Batch`) - удобно для десятков и сотен файлов.
+- Вызываться из Python через JPype, не вынося ключ в аргументы командной строки.
 
 ---
 
@@ -49,7 +52,7 @@
 - Kotlin **2.4.21** - подключается Gradle-плагином.
 - Интернет при первом запуске - для загрузки Gradle distribution и, если нужно, JDK через foojay resolver.
 
-Сторонних зависимостей нет; для тестов подключается только `kotlin("test")`.
+Сторонних зависимостей нет; для тестов подключается только `kotlin("test")`. Для вызова из Python дополнительно понадобится `JPype1` (`pip install JPype1`) и установленный JDK.
 
 ---
 
@@ -79,9 +82,18 @@ gradlew.bat installDist
 build\install\ChaChaPix\bin\ChaChaPix.bat key
 ```
 
+Чтобы получить только JAR для подключения к другому проекту или из Python:
+
+```bash
+./gradlew jar
+# build/libs/ChaChaPix-1.0-SNAPSHOT.jar
+```
+
 ---
 
 ## Быстрый старт
+
+В командах ниже `батя.jpg` - условное имя вашего изображения; замените его на свой файл.
 
 ### 1. Сгенерировать ключ
 
@@ -139,6 +151,8 @@ enc|encrypt <исходное_изображение> <шум.png> --key <64 hex
 enc|encrypt <исходное_изображение> <шум.png> --pass <пароль>
 dec|decrypt <шум.png> <восстановленное.png> --key <64 hex-символа>
 dec|decrypt <шум.png> <восстановленное.png> --pass <пароль>
+enc-dir|encrypt-dir <папка> <папка> --key <64 hex-символа> [--threads N]
+dec-dir|decrypt-dir <папка> <папка> --pass <пароль> [--threads N]
 ```
 
 | Команда | Назначение |
@@ -146,6 +160,8 @@ dec|decrypt <шум.png> <восстановленное.png> --pass <парол
 | `key` | Печатает случайный 32-байтный ключ в hex. |
 | `enc`, `encrypt` | Читает изображение, пишет PNG со шумом. |
 | `dec`, `decrypt` | Читает PNG со шумом, проверяет тег и пишет PNG с исходными пикселями. |
+| `enc-dir`, `encrypt-dir` | Шифрует все изображения папки параллельно. |
+| `dec-dir`, `decrypt-dir` | Восстанавливает все PNG-шумы папки параллельно. |
 
 Флаги:
 
@@ -153,9 +169,32 @@ dec|decrypt <шум.png> <восстановленное.png> --pass <парол
 - `--pass <пароль>` или `--password <пароль>` - пароль для PBKDF2.
 - Если флагов нет, третьим позиционным аргументом считается hex-ключ: `enc in.png out.png <hex>`.
 - Если указаны и `--key`, и `--pass`, приоритет у `--key`.
+- `--threads N` (только для `*-dir`) - число параллельных воркеров; по умолчанию `min(CPU, 8)`.
 - Тип секрета должен совпадать с файлом: шум, созданный с паролем, нельзя открыть как `--key`, и наоборот.
 
 Ошибки чтения, записи, шифрования и аутентификации печатаются в `stderr` и завершают процесс с ненулевым кодом; неизвестная команда или слишком мало аргументов дают код `2`. Существующий выходной файл перезаписывается.
+
+---
+
+## Пакетная обработка папки
+
+Для десятка и более изображений используйте `enc-dir` / `dec-dir`: один процесс JVM, фиксированный пул потоков и общий ключ без передачи его в argv для каждого файла.
+
+```bash
+./gradlew installDist
+build/install/ChaChaPix/bin/ChaChaPix enc-dir photos noise --key <64 hex> --threads 6
+build/install/ChaChaPix/bin/ChaChaPix dec-dir noise restored --key <64 hex> --threads 6
+```
+
+- `enc-dir` берёт файлы с расширениями `png/jpg/jpeg/bmp/gif/wbmp/tif/tiff`, `dec-dir` - только `png`.
+- Имена: `photo.jpg` → `noise/photo.jpg.png` → `restored/photo.jpg.restored.png`.
+- Папка назначения создаётся автоматически; существующие файлы перезаписываются.
+- Ошибки одного файла не останавливают остальные: они печатаются в `stderr`, код выхода `1`, а в stdout - сводка `зашифровано: N/M за X мс`.
+- Один и тот же ключ можно использовать для всех файлов: nonce и salt генерируются заново для каждого.
+- При `--pass` на каждый файл тратится PBKDF2 (210 000 итераций), поэтому raw key заметно быстрее.
+- Потоков лучше держать не больше числа ядер и учитывать память: каждый воркер одновременно держит несколько копий изображения.
+
+Из Python тот же пул можно вызвать напрямую через JPype - см. раздел [Использование из Python](#использование-из-python).
 
 ---
 
@@ -291,6 +330,7 @@ Poly1305 покрывает:
 - Всё хранится в памяти: нужны массив `4*W*H` байт на plaintext, контейнер шума `3*W*rows`, `IntArray` пикселей и промежуточные копии. Очень большие изображения ограничены `Int.MAX_VALUE`.
 - Выход всегда PNG. Запись в `.jpg` всё равно создаст PNG-данные с таким расширением - лучше использовать `.png`.
 - Nonce выбирается случайно (192 бита) на каждое шифрование, поэтому повтор nonce при обычном использовании практически исключён. При работе с библиотекой напрямую не передавайте один и тот же nonce с одним ключом дважды.
+- При пакетной обработке память умножается на число потоков: каждый воркер держит несколько копий очередного изображения. Для очень крупных фото уменьшайте `--threads`.
 - Код не проходил внешний криптографический аудит. Для учебных и исследовательских целей это отличный пример; для критичных систем предпочтительны проверенные библиотеки (libsodium, Bouncy Castle, Tink и т.п.).
 
 ---
@@ -319,13 +359,16 @@ Poly1305 покрывает:
 - неверный ключ отклоняется;
 - изображение 1×1 шифруется и расшифровывается корректно.
 
+`BatchTest` проверяет параллельный round-trip шести изображений и то, что один испорченный файл не прерывает обработку остальных.
+
 ---
 
 ## Структура проекта
 
 ```text
 src/main/kotlin/zov/cha2pic/
-├── Main.kt                  CLI: key / enc / dec, разбор аргументов
+├── Main.kt                  CLI: key / enc / dec / *-dir, разбор аргументов
+├── Batch.kt                 пакетная обработка папки параллельными потоками
 ├── NoiseImage.kt            изображения, контейнер, KDF, валидация заголовка
 ├── XChaCha20Poly1305.kt     AEAD: seal/open, AAD, константное сравнение тега
 ├── XChaCha20.kt             XChaCha20: HChaCha20 + ChaCha20 поток
@@ -335,24 +378,28 @@ src/main/kotlin/zov/cha2pic/
 
 src/test/kotlin/zov/cha2pic/
 ├── CryptoVectorsTest.kt     эталонные криптографические векторы
-└── NoiseImageTest.kt        round-trip, изменение пикселя, неверный ключ, 1×1
+├── NoiseImageTest.kt        round-trip, изменение пикселя, неверный ключ, 1×1
+└── BatchTest.kt             параллельный round-trip и отчёт об ошибочных файлах
 ```
 
 Корневые файлы:
 
 - `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties` - конфигурация Gradle/Kotlin/JDK 21.
 - `gradlew`, `gradlew.bat`, `gradle/wrapper/` - Gradle Wrapper 9.8.0.
-- `батя.jpg`, `noise.png`, `denoise.png` - примеры входного файла, шума и результата.
+- `LICENSE` - Apache License 2.0.
+
+Готовые изображения-примеры в репозиторий не входят: создайте их самостоятельно по командам из раздела [Быстрый старт](#быстрый-старт).
 
 ---
 
 ## Использование как библиотеки
 
-Ключевые точки входа - `NoiseImage`, `XChaCha20Poly1305`, `XChaCha20`. Внутренние классы помечены `internal`.
+Ключевые точки входа - `Batch`, `NoiseImage`, `XChaCha20Poly1305`, `XChaCha20`. Внутренние классы помечены `internal`.
 
 ```kotlin
 import java.io.File
 import java.security.SecureRandom
+import zov.cha2pic.Batch
 import zov.cha2pic.KeySpec
 import zov.cha2pic.NoiseImage
 
@@ -368,6 +415,16 @@ NoiseImage.decrypt(File("noise.png"), File("restored.png"), KeySpec.Password(pas
 password.fill('\u0000')
 ```
 
+Папка целиком, параллельно:
+
+```kotlin
+val spec = KeySpec.Raw(key)
+val encrypted = Batch.encrypt(File("photos"), File("noise"), spec, threads = 6)
+val decrypted = Batch.decrypt(File("noise"), File("restored"), spec, threads = 6)
+println("${encrypted.succeeded}/${encrypted.total} за ${encrypted.elapsedMs} мс")
+// encrypted.failures: список (файл, ошибка) для неудавшихся файлов
+```
+
 Низкоуровневый AEAD:
 
 ```kotlin
@@ -378,6 +435,58 @@ val opened = XChaCha20Poly1305.open(key, nonce24, sealed.ciphertext, sealed.tag,
 ```
 
 `open()` выбрасывает `IllegalArgumentException`, если тег не совпал. При одном и том же ключе значение `nonce24` не должно повторяться.
+
+Вызов тех же API из Python описан в разделе [Использование из Python](#использование-из-python).
+
+---
+
+## Использование из Python
+
+Готового Python-пакета нет: проект написан на Kotlin/JVM. Есть два рабочих варианта.
+
+### Через CLI (`subprocess`)
+
+```python
+import glob, subprocess
+
+CLI = "build/install/ChaChaPix/bin/ChaChaPix"
+key = "..."  # 64 hex-символа
+
+for src in glob.glob("photos/*.jpg"):
+    dst = "noise/" + src.rsplit("/", 1)[-1] + ".png"
+    subprocess.run([CLI, "enc", src, dst, key], check=True)
+```
+
+Плюс: не нужны дополнительные пакеты. Минусы: JVM запускается заново для каждого файла (~50 мс) и ключ виден в списке процессов.
+
+### Через JPype (рекомендуется)
+
+Нужны `pip install JPype1`, JDK 21 и собранный JAR (`./gradlew jar`). Ключ остаётся внутри процесса Python:
+
+```python
+import jpype
+
+jpype.startJVM(classpath=["build/libs/ChaChaPix-1.0-SNAPSHOT.jar"])
+from java.io import File
+
+# Kotlin-объекты доступны через INSTANCE, вложенные классы - через '$'
+NoiseImage = jpype.JClass("zov.cha2pic.NoiseImage").INSTANCE
+Batch = jpype.JClass("zov.cha2pic.Batch").INSTANCE
+Raw = jpype.JClass("zov.cha2pic.KeySpec$Raw")
+key = bytes.fromhex("...")  # ровно 32 байта
+
+# Один файл
+NoiseImage.encrypt(File("photo.jpg"), File("noise.png"), Raw(key))
+NoiseImage.decrypt(File("noise.png"), File("restored.png"), Raw(key))
+
+# Папка целиком, 6 параллельных потоков
+result = Batch.encrypt(File("photos"), File("noise"), Raw(key), 6)
+print(result.succeeded, "/", result.total, "за", result.elapsedMs, "мс")
+for failure in result.failures:
+    print("ошибка:", failure.component1(), failure.component2())
+```
+
+`Batch.decrypt(File("noise"), File("restored"), Raw(key), 6)` вызывается так же. Пароль через JPype передаётся как `char[]`; для пакетного шифрования проще использовать raw key, чтобы не платить PBKDF2 за каждый файл.
 
 ---
 
