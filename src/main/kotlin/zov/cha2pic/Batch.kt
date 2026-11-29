@@ -1,8 +1,10 @@
 package zov.cha2pic
 
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.system.measureTimeMillis
 
 /** Пакетная обработка изображений с параллельными воркерами. */
@@ -18,17 +20,36 @@ object Batch {
 
     fun defaultThreads(): Int = maxOf(1, minOf(Runtime.getRuntime().availableProcessors(), 8))
 
-    fun encrypt(inputDir: File, outputDir: File, spec: KeySpec, threads: Int = defaultThreads()): Result =
-        process(inputDir, outputDir, spec, threads, encrypt = true)
+    /**
+     * Шифрует все изображения из [inputDir] в [outputDir].
+     *
+     * Существующие файлы результата не перезаписываются, пока [overwrite] равен false:
+     * такой файл попадает в [Result.failures], а остальные обрабатываются дальше.
+     */
+    @JvmOverloads
+    fun encrypt(
+        inputDir: File,
+        outputDir: File,
+        spec: KeySpec,
+        threads: Int = defaultThreads(),
+        overwrite: Boolean = false,
+    ): Result = process(inputDir, outputDir, spec, threads, overwrite, encrypt = true)
 
-    fun decrypt(inputDir: File, outputDir: File, spec: KeySpec, threads: Int = defaultThreads()): Result =
-        process(inputDir, outputDir, spec, threads, encrypt = false)
+    @JvmOverloads
+    fun decrypt(
+        inputDir: File,
+        outputDir: File,
+        spec: KeySpec,
+        threads: Int = defaultThreads(),
+        overwrite: Boolean = false,
+    ): Result = process(inputDir, outputDir, spec, threads, overwrite, encrypt = false)
 
     private fun process(
         inputDir: File,
         outputDir: File,
         spec: KeySpec,
         threads: Int,
+        overwrite: Boolean,
         encrypt: Boolean,
     ): Result {
         require(inputDir.isDirectory) { "не найдена папка: ${inputDir.name}" }
@@ -37,22 +58,37 @@ object Batch {
             require(outputDir.mkdirs()) { "не удалось создать папку: ${outputDir.name}" }
         }
         require(outputDir.isDirectory) { "не является папкой: ${outputDir.name}" }
+        // isSameFile разрешает симлинки и сегменты вроде "." и "..".
+        require(!Files.isSameFile(inputDir.toPath(), outputDir.toPath())) {
+            "входная и выходная папки совпадают: ${inputDir.name}"
+        }
 
         val files = inputDir.listFiles { file ->
             file.isFile && file.name.substringAfterLast('.', "").lowercase() in
-                (if (encrypt) imageExtensions else setOf("png"))
+                    (if (encrypt) imageExtensions else setOf("png"))
         }?.sortedBy { it.name } ?: emptyList()
 
         val pool = Executors.newFixedThreadPool(minOf(threads, maxOf(1, files.size)))
         val failures = mutableListOf<Pair<File, String>>()
         val elapsedMs = measureTimeMillis {
             try {
-                val tasks = files.map { source ->
+                // Регистр игнорируется намеренно: на Windows и macOS "A.png" и "a.png" - один файл.
+                val claimedTargets = HashMap<String, File>()
+                val tasks = ArrayList<Pair<File, Future<*>>>()
+                for (source in files) {
                     val target = File(outputDir, targetName(source.name, encrypt))
-                    source to pool.submit {
-                        if (encrypt) NoiseImage.encrypt(source, target, spec)
-                        else NoiseImage.decrypt(source, target, spec)
+                    val earlier = claimedTargets.putIfAbsent(target.name.lowercase(), source)
+                    if (earlier != null) {
+                        failures += source to "имя результата совпадает с результатом для ${earlier.name}"
+                        continue
                     }
+                    val task = pool.submit(Runnable {
+                        SafeOutput.write(target, overwrite) { temp ->
+                            if (encrypt) NoiseImage.encrypt(source, temp, spec)
+                            else NoiseImage.decrypt(source, temp, spec)
+                        }
+                    })
+                    tasks += source to task
                 }
                 for ((source, task) in tasks) {
                     try {

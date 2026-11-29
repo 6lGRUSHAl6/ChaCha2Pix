@@ -52,10 +52,11 @@ private fun runBatch(args: Array<String>, encrypt: Boolean) {
     try {
         val spec = resolveKeySpec(args)
         val threads = threadsArgument(args)
+        val overwrite = "--force" in args
         val result = if (encrypt) {
-            Batch.encrypt(inputDir, outputDir, spec, threads)
+            Batch.encrypt(inputDir, outputDir, spec, threads, overwrite)
         } else {
-            Batch.decrypt(inputDir, outputDir, spec, threads)
+            Batch.decrypt(inputDir, outputDir, spec, threads, overwrite)
         }
         val action = if (encrypt) "зашифровано" else "расшифровано"
         println("$action: ${result.succeeded}/${result.total} за ${result.elapsedMs} мс")
@@ -110,12 +111,15 @@ private fun printUsage() {
           enc <фото> <шум.png> --pass <пароль>
           dec <шум.png> <фото.png> --key <hex>
           dec <шум.png> <фото.png> --pass <пароль>
-          enc-dir <папка> <папка> --key <hex> [--threads N]
-          dec-dir <папка> <папка> --pass <пароль> [--threads N]
+          enc-dir <папка> <папка> --key <hex> [--threads N] [--force]
+          dec-dir <папка> <папка> --pass <пароль> [--threads N] [--force]
 
         Выходной файл всегда PNG. Для точного восстановления нужен тот же ключ
         или пароль; шум проверяется тегом Poly1305.
-        enc-dir/dec-dir обрабатывают все изображения папки параллельно.
+        enc-dir/dec-dir обрабатывают все изображения папки параллельно. Входная и
+        выходная папки должны различаться; существующие файлы результата не
+        перезаписываются без --force. Результат пишется во временный файл и
+        атомарно переименовывается.
         """.trimIndent()
     )
 }
