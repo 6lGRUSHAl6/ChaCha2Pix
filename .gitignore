@@ -107,3 +107,4 @@ htmlcov/
 
 # ---- Local tooling ----
 local.properties
+output*.txt
