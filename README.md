@@ -1,5 +1,7 @@
 # ChaChaPix
 
+> **[RU](README.md)** · [EN](README.en.md)
+
 **ChaChaPix** - утилита и небольшая Kotlin-библиотека, которые шифруют изображение в непрозрачный цветной шум и восстанавливают его обратно. Шифрование и аутентификация - **XChaCha20-Poly1305**: стандартный `ChaCha20-Poly1305` (RFC 8439) из JDK, к которому добавлен 24-байтный nonce через собственную реализацию HChaCha20 (около 30 строк на чистом Kotlin). Сторонних криптобиблиотек нет: JDK также отвечает за изображения, PBKDF2 и генерацию случайных чисел.
 
 Вместо «спрятанного» сообщения создаётся обычный PNG-файл, визуально похожий на телевизионный шум. В нём по 3 байта данных на пиксель (R, G, B; альфа всегда `255`). Восстановление возможно только при том же ключе или пароле.
@@ -95,7 +97,7 @@ build\install\ChaChaPix\bin\ChaChaPix.bat key
 
 ## Быстрый старт
 
-В командах ниже `батя.jpg` - условное имя вашего изображения; замените его на свой файл.
+В командах ниже `photo.jpg` - условное имя вашего изображения; замените его на свой файл.
 
 ### 1. Сгенерировать ключ
 
@@ -112,7 +114,7 @@ build\install\ChaChaPix\bin\ChaChaPix.bat key
 ### 2. Зашифровать фото
 
 ```bash
-./gradlew -q run --args="enc батя.jpg noise.png --key 9f0c7a51d2e4b68304a1c5e7f8902d3b6c4e8a19f0b7d253c6a9e4815f0d27b3"
+./gradlew -q run --args="enc photo.jpg noise.png --key 9f0c7a51d2e4b68304a1c5e7f8902d3b6c4e8a19f0b7d253c6a9e4815f0d27b3"
 ```
 
 ### 3. Расшифровать
@@ -124,14 +126,14 @@ build\install\ChaChaPix\bin\ChaChaPix.bat key
 То же через пароль:
 
 ```bash
-./gradlew -q run --args="enc батя.jpg noise.png --pass 'мой надёжный пароль'"
+./gradlew -q run --args="enc photo.jpg noise.png --pass 'мой надёжный пароль'"
 ./gradlew -q run --args="dec noise.png denoise.png --pass 'мой надёжный пароль'"
 ```
 
 Если аргументы с кавычками и пробелами доставляются некорректно, проще использовать установленную сборку:
 
 ```bash
-build/install/ChaChaPix/bin/ChaChaPix enc батя.jpg noise.png --pass 'мой надёжный пароль'
+build/install/ChaChaPix/bin/ChaChaPix enc photo.jpg noise.png --pass 'мой надёжный пароль'
 ```
 
 При успехе программа печатает имя результата и время в миллисекундах:
